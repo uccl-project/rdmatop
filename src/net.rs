@@ -84,3 +84,22 @@ pub fn compute_net_rate(prev: &[IfStats], curr: &[IfStats], elapsed: f64) -> Net
         tx_bytes_per_sec: tx as f64 / elapsed,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::parse_link_stats64;
+
+    #[test]
+    fn link_stats64_reads_bytes_instead_of_packets() {
+        // Linux rtnl_link_stats64 starts with RX/TX packets, then RX/TX bytes.
+        let mut payload = Vec::new();
+        for value in [100_u64, 200, 150_000, 300_000] {
+            payload.extend_from_slice(&value.to_ne_bytes());
+        }
+
+        assert_eq!(parse_link_stats64(&payload), (150_000, 300_000));
+
+        payload.extend_from_slice(&999_u64.to_ne_bytes());
+        assert_eq!(parse_link_stats64(&payload), (150_000, 300_000));
+    }
+}
