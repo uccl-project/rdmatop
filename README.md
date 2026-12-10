@@ -61,6 +61,10 @@ make install # cargo install
 rdmatop
 ```
 
+The `Net` summary beside CPU and memory shows RX/TX byte throughput and packet
+rates across all network interfaces except loopback. Byte throughput uses decimal
+KB/MB/GB units; packet rates are labeled `pps`.
+
 ## Perfetto recording
 
 Press `r` to start and stop recording. rdmatop writes `rdmatop-<timestamp>.json`
