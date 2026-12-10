@@ -27,11 +27,13 @@ pub struct NetRate {
 
 /// Parse rx_bytes and tx_bytes from IFLA_STATS64 (struct rtnl_link_stats64).
 fn parse_link_stats64(data: &[u8]) -> (u64, u64) {
-    if data.len() < 16 {
+    // rtnl_link_stats64 starts with rx_packets/tx_packets (0, 8); rx_bytes/tx_bytes
+    // follow at 16 and 24, which is what the header's "bytes/s" readout counts.
+    if data.len() < 32 {
         return (0, 0);
     }
-    let rx = u64::from_ne_bytes(data[0..8].try_into().unwrap());
-    let tx = u64::from_ne_bytes(data[8..16].try_into().unwrap());
+    let rx = u64::from_ne_bytes(data[16..24].try_into().unwrap());
+    let tx = u64::from_ne_bytes(data[24..32].try_into().unwrap());
     (rx, tx)
 }
 
@@ -82,5 +84,23 @@ pub fn compute_net_rate(prev: &[IfStats], curr: &[IfStats], elapsed: f64) -> Net
     NetRate {
         rx_bytes_per_sec: rx as f64 / elapsed,
         tx_bytes_per_sec: tx as f64 / elapsed,
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    #[test]
+    fn reads_byte_counters() {
+        // Offsets 16 and 24 of rtnl_link_stats64 are rx_bytes/tx_bytes; 0/8 are packets.
+        let mut payload = Vec::new();
+        for value in [100_u64, 200, 150_000, 300_000] {
+            payload.extend_from_slice(&value.to_ne_bytes());
+        }
+        assert_eq!(super::parse_link_stats64(&payload), (150_000, 300_000));
+    }
+
+    #[test]
+    fn short_payload_is_zero() {
+        assert_eq!(super::parse_link_stats64(&[0u8; 16]), (0, 0));
     }
 }
