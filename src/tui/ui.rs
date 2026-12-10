@@ -214,23 +214,67 @@ fn mem_bar(used: u64, total: u64, pct: f32, width: usize, tc: &ThemeColors) -> V
     ]
 }
 
-fn header_line3(app: &App, tc: &ThemeColors) -> Line<'static> {
+fn header_line3(app: &App, tc: &ThemeColors, width: u16) -> Line<'static> {
     let s = &app.sysinfo;
-    let mut spans = vec![styled(" CPU ", tc.muted, false)];
-    spans.extend(cpu_bar(s.cpu_pct, 20, tc));
-    spans.push(styled("  Mem ", tc.muted, false));
-    spans.extend(mem_bar(s.mem_used_mb, s.mem_total_mb, s.mem_pct, 20, tc));
-    spans.push(styled("  Net ", tc.muted, false));
-    spans.push(styled(
-        &format!(
-            "↓{}/s ↑{}/s",
-            fmt_bytes_short(s.net.rx_bytes_per_sec),
-            fmt_bytes_short(s.net.tx_bytes_per_sec),
-        ),
-        tc.fg,
-        false,
-    ));
+    let status_spans = |bar_width, compact_labels| {
+        let cpu_label = if compact_labels { " C" } else { " CPU " };
+        let mem_label = if compact_labels { " M" } else { "  Mem " };
+        let mut spans = vec![styled(cpu_label, tc.muted, false)];
+        spans.extend(cpu_bar(s.cpu_pct, bar_width, tc));
+        spans.push(styled(mem_label, tc.muted, false));
+        spans.extend(mem_bar(
+            s.mem_used_mb,
+            s.mem_total_mb,
+            s.mem_pct,
+            bar_width,
+            tc,
+        ));
+        spans
+    };
+    // The layout exhausts bar space before dropping PPS parentheses or shortening labels.
+    let mut compact_labels = false;
+    let mut network = network_status_line(app, tc, false);
+    let width = usize::from(width);
+    let mut fixed_width = Line::from(status_spans(0, compact_labels)).width() + network.width();
+    if fixed_width > width {
+        network = network_status_line(app, tc, true);
+        fixed_width = Line::from(status_spans(0, compact_labels)).width() + network.width();
+    }
+    if fixed_width > width {
+        compact_labels = true;
+        fixed_width = Line::from(status_spans(0, compact_labels)).width() + network.width();
+    }
+    let bar_width = (width.saturating_sub(fixed_width) / 2).min(20);
+    let mut spans = status_spans(bar_width, compact_labels);
+    spans.extend(network.spans);
     Line::from(spans)
+}
+
+fn network_status_line(app: &App, tc: &ThemeColors, compact: bool) -> Line<'static> {
+    let net = &app.sysinfo.net;
+    let (open, close) = if compact { ("", "") } else { ("(", ")") };
+    Line::from(vec![
+        styled("  Net ", tc.muted, false),
+        styled(
+            &format!(
+                "↓{}/s {open}{}pps{close} ↑{}/s {open}{}pps{close}",
+                fmt_bytes_short(net.rx_bytes_per_sec),
+                format_pps(net.rx_packets_per_sec),
+                fmt_bytes_short(net.tx_bytes_per_sec),
+                format_pps(net.tx_packets_per_sec),
+            ),
+            tc.fg,
+            false,
+        ),
+    ])
+}
+
+fn header_lines(app: &App, tc: &ThemeColors, width: u16) -> Vec<Line<'static>> {
+    vec![
+        header_line1(app, tc),
+        header_line2(app, tc),
+        header_line3(app, tc, width),
+    ]
 }
 
 fn draw_header(frame: &mut Frame, app: &App, area: Rect, tc: &ThemeColors) {
@@ -238,11 +282,7 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect, tc: &ThemeColors) {
         .borders(Borders::ALL)
         .border_set(super::glyphs::border())
         .border_style(Style::default().fg(tc.border));
-    let lines = vec![
-        header_line1(app, tc),
-        header_line2(app, tc),
-        header_line3(app, tc),
-    ];
+    let lines = header_lines(app, tc, area.width.saturating_sub(2));
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
@@ -1574,11 +1614,11 @@ fn styled(text: &str, color: ratatui::style::Color, bold: bool) -> Span<'static>
 
 fn fmt_bytes_short(bps: f64) -> String {
     if bps >= 1_000_000_000.0 {
-        format!("{:.1}G", bps / 1_000_000_000.0)
+        format!("{:.1}GB", bps / 1_000_000_000.0)
     } else if bps >= 1_000_000.0 {
-        format!("{:.1}M", bps / 1_000_000.0)
+        format!("{:.1}MB", bps / 1_000_000.0)
     } else if bps >= 1_000.0 {
-        format!("{:.1}K", bps / 1_000.0)
+        format!("{:.1}KB", bps / 1_000.0)
     } else {
         format!("{:.0}B", bps)
     }
@@ -1597,7 +1637,9 @@ fn format_bytes(bps: f64) -> String {
 }
 
 fn format_pps(pps: f64) -> String {
-    if pps >= 1_000_000.0 {
+    if pps >= 1_000_000_000.0 {
+        format!("{:.2}G", pps / 1_000_000_000.0)
+    } else if pps >= 1_000_000.0 {
         format!("{:.2}M", pps / 1_000_000.0)
     } else if pps >= 1_000.0 {
         format!("{:.1}K", pps / 1_000.0)
@@ -1700,6 +1742,122 @@ fn truncate(s: &str, max: usize) -> String {
     let keep = max.saturating_sub(dots.chars().count());
     let cut: String = s.chars().take(keep).collect();
     format!("{cut}{dots}")
+}
+
+#[cfg(test)]
+mod network_header_tests {
+    use super::*;
+    use crate::net::NetRate;
+    use crate::tui::theme::Theme;
+
+    #[test]
+    fn network_header_labels_byte_and_packet_rates_separately() {
+        let mut app = App::new();
+        app.sysinfo.net = NetRate {
+            rx_bytes_per_sec: 12_500_000.0,
+            tx_bytes_per_sec: 2_000_000.0,
+            rx_packets_per_sec: 8_300.0,
+            tx_packets_per_sec: 1_400.0,
+        };
+        let tc = Theme::Default.colors();
+        let text = network_status_line(&app, &tc, false).to_string();
+        assert!(text.contains("12.5MB/s (8.3Kpps)"), "{text}");
+        assert!(text.contains("2.0MB/s (1.4Kpps)"), "{text}");
+    }
+
+    #[test]
+    fn network_header_preserves_high_rates_on_narrow_terminals() {
+        let mut app = App::new();
+        app.sysinfo.cpu_pct = 100.0;
+        app.sysinfo.net = NetRate {
+            rx_bytes_per_sec: 12_500_000_000.0,
+            tx_bytes_per_sec: 12_500_000_000.0,
+            rx_packets_per_sec: 14_880_000.0,
+            tx_packets_per_sec: 14_880_000.0,
+        };
+        let tc = Theme::Default.colors();
+
+        for (width, used_gb, total_gb, cpu_label, mem_label, rate) in [
+            (98, 16, 128, "CPU", "Mem", "12.5GB/s (14.88Mpps)"),
+            (81, 16, 128, "CPU", "Mem", "12.5GB/s (14.88Mpps)"),
+            (78, 16, 128, "CPU", "Mem", "12.5GB/s 14.88Mpps"),
+            (77, 16, 128, "CPU", "Mem", "12.5GB/s 14.88Mpps"),
+            (78, 1024, 2048, "C", "M", "12.5GB/s 14.88Mpps"),
+            (74, 1024, 2048, "C", "M", "12.5GB/s 14.88Mpps"),
+            (73, 1024, 2048, "C", "M", "12.5GB/s 14.88Mpps"),
+        ] {
+            app.sysinfo.mem_used_mb = used_gb * 1024;
+            app.sysinfo.mem_total_mb = total_gb * 1024;
+            app.sysinfo.mem_pct = 100.0 * used_gb as f32 / total_gb as f32;
+            let status = header_line3(&app, &tc, width);
+            assert!(status.width() <= width as usize, "width {width}: {status}");
+
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width + 2, 20)).unwrap();
+            terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let rendered: String = (0..width + 2).map(|x| buffer[(x, 3)].symbol()).collect();
+            for expected in [
+                cpu_label.to_string(),
+                mem_label.to_string(),
+                "100.0%".to_string(),
+                format!("{:.1}/{:.1}G", used_gb as f64, total_gb as f64),
+                "Net".to_string(),
+                format!("↓{rate}"),
+                format!("↑{rate}"),
+            ] {
+                let expected = crate::tui::glyphs::tr(&expected);
+                assert!(
+                    rendered.contains(expected.as_ref()),
+                    "width {width}: {rendered}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn network_header_keeps_cpu_mem_net_on_one_line() {
+        let mut app = App::new();
+        app.sysinfo.cpu_pct = 25.0;
+        app.sysinfo.mem_used_mb = 16 * 1024;
+        app.sysinfo.mem_total_mb = 128 * 1024;
+        app.sysinfo.mem_pct = 12.5;
+        app.sysinfo.net = NetRate {
+            rx_bytes_per_sec: 12_500_000.0,
+            tx_bytes_per_sec: 2_000_000.0,
+            rx_packets_per_sec: 8_300.0,
+            tx_packets_per_sec: 1_400.0,
+        };
+        let tc = Theme::Default.colors();
+
+        for width in [78, 98, 118, 178] {
+            let lines = header_lines(&app, &tc, width);
+            assert_eq!(lines.len(), 3);
+            let status = &lines[2];
+            let text = status.to_string();
+            assert!(text.contains("CPU"), "{text}");
+            assert!(text.contains("Mem"), "{text}");
+            assert!(text.contains("Net"), "{text}");
+            assert!(text.contains("12.5MB/s (8.3Kpps)"), "{text}");
+            assert!(text.contains("2.0MB/s (1.4Kpps)"), "{text}");
+            assert!(status.width() <= width as usize, "width {width}: {text}");
+
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width + 2, 20)).unwrap();
+            terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let rendered: String = (0..width + 2).map(|x| buffer[(x, 3)].symbol()).collect();
+            for expected in [
+                "CPU",
+                "Mem",
+                "Net",
+                "12.5MB/s (8.3Kpps)",
+                "2.0MB/s (1.4Kpps)",
+            ] {
+                assert!(rendered.contains(expected), "width {width}: {rendered}");
+            }
+        }
+    }
 }
 
 #[cfg(test)]
