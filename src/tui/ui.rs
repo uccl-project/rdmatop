@@ -1637,7 +1637,9 @@ fn format_bytes(bps: f64) -> String {
 }
 
 fn format_pps(pps: f64) -> String {
-    if pps >= 1_000_000.0 {
+    if pps >= 1_000_000_000.0 {
+        format!("{:.2}G", pps / 1_000_000_000.0)
+    } else if pps >= 1_000_000.0 {
         format!("{:.2}M", pps / 1_000_000.0)
     } else if pps >= 1_000.0 {
         format!("{:.1}K", pps / 1_000.0)
@@ -1804,7 +1806,11 @@ mod network_header_tests {
                 format!("↓{rate}"),
                 format!("↑{rate}"),
             ] {
-                assert!(rendered.contains(&expected), "width {width}: {rendered}");
+                let expected = crate::tui::glyphs::tr(&expected);
+                assert!(
+                    rendered.contains(expected.as_ref()),
+                    "width {width}: {rendered}"
+                );
             }
         }
     }

@@ -262,3 +262,22 @@ mod tests {
         assert!(checked > 0, "no non-loopback interface could be checked");
     }
 }
+
+#[cfg(test)]
+mod regression_tests {
+    #[test]
+    fn reads_byte_counters() {
+        // Offsets 16 and 24 of rtnl_link_stats64 are rx_bytes/tx_bytes; 0/8 are packets.
+        let mut payload = Vec::new();
+        for value in [100_u64, 200, 150_000, 300_000] {
+            payload.extend_from_slice(&value.to_ne_bytes());
+        }
+        let counters = super::parse_link_stats64(&payload).unwrap();
+        assert_eq!((counters.rx_bytes, counters.tx_bytes), (150_000, 300_000));
+    }
+
+    #[test]
+    fn short_payload_is_rejected() {
+        assert!(super::parse_link_stats64(&[0u8; 16]).is_none());
+    }
+}
